@@ -417,6 +417,7 @@ input:disabled, select:disabled, textarea:disabled { background: var(--face); }
     <button class="btn secondary" id="openBtn">Open flight file</button>
     <button class="btn secondary" id="simBtn">Add OpenRocket sim</button>
     <div class="spacer"></div>
+    <button class="btn quiet" id="soundBtn" aria-pressed="true" title="Clicks and chimes when you switch graphs, save or remove a flight">Sound: On</button>
     <button class="btn quiet" id="copyBtn">Copy flight report</button>
     <button class="btn quiet" id="folderBtn">Choose log folder</button>
     <input type="file" id="fileInput" accept=".pf2,.csv,.txt" hidden>
@@ -1102,6 +1103,68 @@ function tempF(f) {
   return f._tempF || (f._tempF = f.Temp.map(c => c * 1.8 + 32));
 }
 
+// =====================================================================================
+// Sounds: short 2000s-style effects made from math, not recordings, so there is nothing to license or download.
+// "tab" for switching the graph or the statistics, "save" for saving to the flight log, "remove" for removing one.
+// src/Sounds.cs makes the same samples with the same formulas. Sound can be turned off (Sound button).
+// =====================================================================================
+const Sound = {
+  RATE: 22050,
+  cache: {},
+  ctx: null,
+  get on() { try { return localStorage.getItem("cbrt-sound") !== "off"; } catch { return true; } },
+  set on(v) { try { localStorage.setItem("cbrt-sound", v ? "on" : "off"); } catch { } },
+
+  samples(kind) {
+    const R = this.RATE, dur = { tab: 0.035, save: 0.6, remove: 0.3 }[kind], n = Math.round(dur * R), out = new Float32Array(n);
+    let seed = 12345;                                      // Park-Miller noise, the same in C#
+    const noise = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 * 2 - 1; };
+    let phase = 0, lp = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / R; let v = 0;
+      if (kind === "tab") {                                // a soft tick
+        v = 0.35 * Math.exp(-t / 0.005) * Math.sin(2 * Math.PI * 2200 * t) + 0.12 * Math.exp(-t / 0.002) * noise();
+      } else if (kind === "save") {                        // a two-note chime going up
+        for (const [t0, f] of [[0, 784], [0.09, 1047]]) {
+          if (t < t0) continue;
+          const u = t - t0, a = Math.min(1, u / 0.004) * Math.exp(-u / 0.16);
+          v += 0.22 * a * (Math.sin(2 * Math.PI * f * u) + 0.3 * Math.sin(4 * Math.PI * f * u) + 0.12 * Math.sin(6 * Math.PI * f * u));
+        }
+      } else {                                             // remove: a falling thunk
+        const f = 380 * Math.pow(110 / 380, t / 0.25);
+        phase += 2 * Math.PI * f / R;
+        const env = Math.min(1, t / 0.003) * Math.exp(-t / 0.11);
+        lp += 0.15 * (noise() - lp);
+        v = 0.4 * env * (2 / Math.PI) * Math.asin(Math.sin(phase)) + 0.25 * Math.exp(-t / 0.04) * lp;
+      }
+      const tail = (n - 1 - i) / R;                        // fade the last 5 ms so it ends without a click
+      out[i] = tail < 0.005 ? v * tail / 0.005 : v;
+    }
+    return out;
+  },
+
+  play(kind) {
+    if (!this.on) return;
+    (window.__sounds = window.__sounds || []).push(kind);  // tests read this
+    try {
+      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (this.ctx.state === "suspended") this.ctx.resume();
+      let buf = this.cache[kind];
+      if (!buf) {
+        const d = this.samples(kind);
+        buf = this.cache[kind] = this.ctx.createBuffer(1, d.length, this.RATE);
+        buf.copyToChannel(d, 0);
+      }
+      const src = this.ctx.createBufferSource(); src.buffer = buf; src.connect(this.ctx.destination); src.start();
+    } catch { }                                             // no sound card, or blocked: stay quiet
+  },
+
+  updateButton() {
+    const b = document.getElementById("soundBtn"); if (!b) return;
+    b.textContent = "Sound: " + (this.on ? "On" : "Off"); b.setAttribute("aria-pressed", this.on);
+  },
+};
+
 const Chart = {
   series: [], mode: "alt", officialTime: null, hoverX: -1, phases: null,
 
@@ -1311,10 +1374,12 @@ const App = {
     $("folderBtn").onclick = () => this.folderAction();
     $("teamBtn").onclick = () => TeamUi.open();
     $("fileInput").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) this.openFileObject(f, this.pickSim); };
-    document.querySelectorAll("#modes button").forEach(b => b.onclick = () => this.setMode(b.dataset.mode));
+    document.querySelectorAll("#modes button").forEach(b => b.onclick = () => { if (b.dataset.mode !== Chart.mode) Sound.play("tab"); this.setMode(b.dataset.mode); });
     try { const m = localStorage.getItem("cbrt-graph"); if (CHART_MODES[m]) this.setMode(m); } catch { }
     $("saveBtn").onclick = () => this.saveCurrent();
-    $("statMode").querySelectorAll("button").forEach(b => b.onclick = () => { this.statMode = b.dataset.m; this.renderStats(); });
+    $("statMode").querySelectorAll("button").forEach(b => b.onclick = () => { if (b.dataset.m !== this.statMode) Sound.play("tab"); this.statMode = b.dataset.m; this.renderStats(); });
+    $("soundBtn").onclick = () => { Sound.on = !Sound.on; Sound.updateButton(); if (Sound.on) Sound.play("tab"); };
+    Sound.updateButton();
     $("removeBtn").onclick = () => this.removeCurrent();
     for (const id of ["fSw1", "fSw2", "fName", "fMotor", "fDate", "fMass", "fChute"]) $(id).addEventListener("input", () => { if (!this.loading) this.showFlight(); });
     for (const id of ["nMotor", "nChute"]) $(id).addEventListener("input", () => { Log.saveNext({ motor: $("nMotor").value.trim(), chute: $("nChute").value.trim() }); this.showFlight(); });
@@ -1466,6 +1531,7 @@ const App = {
       this.currentEntry = e; this.current = e.flight || this.current; this.currentText = null; this.currentFile = e.fileName;
       this.refreshList(); this.showFlight();
       this.status("Saved \"" + e.name + "\" to the flight log" + (Team.inTeam(e) || Team.queued(e) ? " and the team log" : "") + ".   " + this.qualSummary());
+      Sound.play("save");
       if (folderErr) { this.updateFolderButton(); await message("Log folder", folderErr.message); }
     } catch (err) { await message("CBRT Flight Analyzer", "Couldn't save to the log:\n" + err.message); }
   },
@@ -1477,6 +1543,7 @@ const App = {
     const team = Team.inTeam(e) && !Team.disabled;
     if (!await ask("CBRT Flight Analyzer", "Remove \"" + e.name + "\" from the flight log?\n" + (team ? "It's in the team log, so it's removed for the whole team." : "Its flight file stays in the Flights folder."), "Remove", "Cancel", true)) return;
     Log.entries = Log.entries.filter(x => x !== e);
+    Sound.play("remove");
     try { await Log.save(); } catch (err) { this.updateFolderButton(); await message("CBRT Flight Analyzer", err.folder ? err.message : "Couldn't save the log:\n" + err.message); }
     this.currentEntry = null; this.current = null; this.currentText = null; this.currentFile = null;
     this.refreshList(); this.showFlight();
