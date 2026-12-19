@@ -38,6 +38,33 @@ button, input, select, textarea { font: inherit; color: inherit; }
 #header .divider { position: absolute; left: 96px; top: 16px; width: 1px; height: 24px; background: rgba(255,255,255,.27); }
 #header .product { position: absolute; left: 112px; font-weight: 600; font-size: 18px; color: #fff; }
 #header .rules { margin-left: auto; color: #dcd6e6; margin-right: 8px; }
+#header .hsep { width: 1px; height: 24px; background: rgba(255,255,255,.27); margin: 0 8px; }
+#teamBtn { display: flex; align-items: center; gap: 8px; max-width: 360px; }
+#teamBtn .who { font-weight: 400; color: #dcd6e6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#teamBtn .who:not(:empty)::before { content: "·"; margin-right: 8px; }
+#teamBtn .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #b9b0c7; }
+#teamBtn .dot.on { background: #6fd08c; }
+#teamBtn .dot.off { background: #9a92a6; box-shadow: inset 0 0 0 2px var(--purple); }
+#teamBtn .dot.err { background: var(--gold); }
+
+/* ---------- Team log window ---------- */
+.teamBody { gap: 0; }
+.teamBody > label { margin-top: 14px; }
+.teamBody > label:first-of-type { margin-top: 4px; }
+.teamBody input { margin-top: 4px; }
+.teamBody p { margin: 0 0 8px; line-height: 1.45; }
+.teamBody h3 { margin: 16px 0 6px; font-size: 14px; font-weight: 600; }
+.tstat { color: var(--ink-soft); }
+.terr { color: var(--bad); min-height: 20px; padding-top: 8px; white-space: pre-line; }
+.tbox { display: flex; gap: 16px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 8px 0 4px; }
+.tbox .small { margin-top: 2px; }
+.tbox .btn { flex: none; }
+#tMembers { max-height: 180px; overflow-y: auto; border-top: 1px solid var(--line); }
+.tmem { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 8px; align-items: center; min-height: 36px; border-bottom: 1px solid var(--line); color: var(--ink); }
+.tmem span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tmem .btn { height: 28px; padding: 0 10px; }
+.tinvite { display: flex; gap: 12px; align-items: center; margin-top: 12px; }
+.tinvite .code { font-size: 14px; letter-spacing: .04em; color: var(--ink); user-select: all; }
 
 #bar { background: var(--ground); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; padding: 0 24px; }
 #bar .spacer { flex: 1; }
@@ -244,6 +271,8 @@ label.check.disabled { color: var(--disabled); cursor: default; }
     <div class="product">Flight Analyzer</div>
     <div class="rules" id="rulesText"></div>
     <button class="btn ondark" id="rulesBtn">Change</button>
+    <div class="hsep"></div>
+    <button class="btn ondark" id="teamBtn"><span class="dot view"></span>Team log<span class="who"></span></button>
   </header>
 
   <nav id="bar">
@@ -817,6 +846,7 @@ const Log = {
   async save() {
     const csv = this.toCsv();
     await IDB.put("kv", "logcsv", csv);
+    Team.changed();
     if (this.folderState === "connected")
       try { await this.writeText(this.folder, "CBRT Flight Log.csv", csv, true); }
       catch (e) {
@@ -870,7 +900,7 @@ const Log = {
       qualifying: false, isSim: false, notes: "From Pnut #" + info.serial + ", flight " + item.flightNumber + ". The date is when it was downloaded; change it to the launch date.",
       fileName: await this.importFile(fileName, text), flight: null, loadError: null };
     await this.loadFlight(e);
-    this.entries.push(e);
+    this.entries.push(e); Team.claimNew(e);
     try { await this.save(); } catch (err) { if (!err.folder) throw err; }
     return { entry: e, added: true };
   },
@@ -1138,6 +1168,7 @@ const App = {
     $("simBtn").onclick = () => this.pickFile(true);
     $("copyBtn").onclick = () => this.copyReport();
     $("folderBtn").onclick = () => this.folderAction();
+    $("teamBtn").onclick = () => TeamUi.open();
     $("fileInput").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) this.openFileObject(f, this.pickSim); };
     document.querySelectorAll("#modes button").forEach(b => b.onclick = () => this.setMode(b.dataset.mode));
     try { const m = localStorage.getItem("cbrt-graph"); if (CHART_MODES[m]) this.setMode(m); } catch { }
@@ -1275,12 +1306,14 @@ const App = {
     if (!this.current) return;
     const sw = this.readStopwatches();
     if (sw.err) { await message("CBRT Flight Analyzer", sw.err); return; }
+    const blocked = Team.blockEdit(this.currentEntry);
+    if (blocked) { await message("Team log", blocked); return; }
     try {
       let e = this.currentEntry;
       if (!e) {
         const text = this.currentText ?? await Log.readFlightText(this.currentFile);
         e = { id: newId(), isSim: this.current.isSim, fileName: await Log.importFile(this.currentFile || "flight.pf2", text), flight: null, loadError: null };
-        Log.entries.push(e);
+        Log.entries.push(e); Team.claimNew(e);
       }
       e.name = $("fName").value.trim(); e.date = $("fDate").value || todayIso(); e.design = $("fDesign").value.trim(); e.motor = $("fMotor").value.trim();
       e.sw1 = sw.a; e.sw2 = sw.b; e.eggs = $("fEggs").value || "Not checked";
@@ -1291,14 +1324,17 @@ const App = {
       try { await Log.save(); } catch (err) { if (!err.folder) throw err; folderErr = err; }
       this.currentEntry = e; this.current = e.flight || this.current; this.currentText = null; this.currentFile = e.fileName;
       this.refreshList(); this.showFlight();
-      this.status("Saved \"" + e.name + "\" to the flight log.   " + this.qualSummary());
+      this.status("Saved \"" + e.name + "\" to the flight log" + (Team.inTeam(e) || Team.queued(e) ? " and the team log" : "") + ".   " + this.qualSummary());
       if (folderErr) { this.updateFolderButton(); await message("Log folder", folderErr.message); }
     } catch (err) { await message("CBRT Flight Analyzer", "Couldn't save to the log:\n" + err.message); }
   },
 
   async removeCurrent() {
     const e = this.currentEntry; if (!e) return;
-    if (!await ask("CBRT Flight Analyzer", "Remove \"" + e.name + "\" from the flight log?\nIts flight file stays in the Flights folder.", "Remove", "Cancel", true)) return;
+    const blocked = Team.blockEdit(e);
+    if (blocked) { await message("Team log", blocked); return; }
+    const team = Team.inTeam(e) && !Team.disabled;
+    if (!await ask("CBRT Flight Analyzer", "Remove \"" + e.name + "\" from the flight log?\n" + (team ? "It's in the team log, so it's removed for the whole team." : "Its flight file stays in the Flights folder."), "Remove", "Cancel", true)) return;
     Log.entries = Log.entries.filter(x => x !== e);
     try { await Log.save(); } catch (err) { this.updateFolderButton(); await message("CBRT Flight Analyzer", err.folder ? err.message : "Couldn't save the log:\n" + err.message); }
     this.currentEntry = null; this.current = null; this.currentText = null; this.currentFile = null;
@@ -1359,7 +1395,7 @@ const App = {
       $("saveHint").textContent = "Open or download a flight to save it.";
       $("stats").innerHTML = ""; this.updateChart(); this.status(this.qualSummary()); return;
     }
-    $("saveHint").textContent = this.currentEntry ? "Saved in the flight log." : "Not saved yet.";
+    this.updateSaveHint();
     const sw = this.readStopwatches();
     const sc = this.compute(f, sw.err ? null : sw.a, sw.err ? null : sw.b, $("fEggs").value);
     const name = $("fName").value.trim();
@@ -1448,6 +1484,18 @@ const App = {
     Chart.officialTime = null;
     if (this.current) { const sw = this.readStopwatches(); if (!sw.err) { const t = ArcRules.officialTime(sw.a, sw.b); if (!isNaN(t)) Chart.officialTime = t; } }
     Chart.draw();
+  },
+
+  updateSaveHint() {
+    $("saveHint").textContent = this.currentEntry ? "Saved in the flight log." + Team.hint(this.currentEntry) : "Not saved yet." + (Team.canWrite ? " Saving also adds it to the team log." : "");
+  },
+
+  // The team log brought in changes: redraw, and close the open flight if someone removed it.
+  teamChanged() {
+    if (this.currentEntry && !Log.entries.includes(this.currentEntry)) { this.currentEntry = null; this.current = null; this.currentText = null; this.currentFile = null; }
+    else if (this.currentEntry && this.currentEntry.flight && !document.querySelector("#right :focus")) this.selectEntry(this.currentEntry);
+    this.refreshList(); this.showFlight();
+    if (TeamUi.m && TeamUi.view === "member") TeamUi.render("member");
   },
 
   refreshList() {
@@ -2658,6 +2706,485 @@ const Analysis = (() => {
 
 
 // =====================================================================================
+// Team log: the shared flight log online (Supabase). Anyone with the app can see it; team members sign in to add or
+// change flights. The log in this browser stays the one the app works from: the team log is pulled into it, and a
+// signed-in member's changes are pushed from it, so the app keeps working offline and catches up when back online.
+// The database setup and its rules are in supabase/setup.sql.
+// =====================================================================================
+const TEAM_URL = "https://nncywwcyltacfrarscwf.supabase.co";
+const TEAM_KEY = "sb_publishable_urq8bCFNRgNB0qpu0G60Xg_xg0UXoKu";     // the public key: it can only do what setup.sql allows
+
+class TeamError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+
+const Team = {
+  url: TEAM_URL, key: TEAM_KEY,
+  session: null,          // { access_token, refresh_token, expires_at (s), user: { id, email } }
+  member: null,           // { name, email } once we know this account is on the team; false if it isn't
+  state: { synced: {}, cursor: "", queued: [], files: {} },
+  online: null,           // null until the first try, then true/false
+  lastError: "",
+  lastSync: 0,
+  busy: null,             // the sync running now
+  again: false,
+  applying: false,        // true while the team log is being written into this browser's log
+
+  get signedIn() { return !!this.session; },
+  get canWrite() { return !!(this.session && this.member); },
+
+  // ---------- start ----------
+  async start() {
+    const p = new URLSearchParams(location.search);
+    if (p.has("teamurl")) this.url = p.get("teamurl");          // tests point the app at a practice server
+    if (p.has("noteam")) { this.disabled = true; this.updateUi(); return; }
+    try { this.session = JSON.parse(localStorage.getItem("cbrt-team-session") || "null"); } catch { }
+    const s = await IDB.get("kv", "team");
+    if (s) this.state = Object.assign({ synced: {}, cursor: "", queued: [], files: {} }, s);
+    try { const m = JSON.parse(localStorage.getItem("cbrt-team-member") || "null"); if (m && this.session && m.id === this.session.user.id) this.member = m; } catch { }
+    await this.readRedirect();
+    this.updateUi();
+    await this.sync();
+    setInterval(() => { if (!document.hidden) this.sync(); }, 60000);
+    addEventListener("focus", () => { if (Date.now() - this.lastSync > 15000) this.sync(); });
+    addEventListener("online", () => this.sync());
+  },
+
+  // A password-reset link from Supabase comes back to the site with the session in the address (#access_token=...)
+  async readRedirect() {
+    if (!location.hash.includes("access_token=") && !location.hash.includes("error_description=")) return;
+    const h = new URLSearchParams(location.hash.slice(1));
+    history.replaceState(null, "", location.pathname + location.search);
+    if (h.get("error_description")) { message("Team log", "That link didn't work: " + h.get("error_description").replace(/\+/g, " ") + "."); return; }
+    this.setSession({ access_token: h.get("access_token"), refresh_token: h.get("refresh_token"), expires_in: +h.get("expires_in") || 3600 });
+    try { const u = await this.req("/auth/v1/user"); this.session.user = { id: u.id, email: u.email }; this.saveSession(); } catch { }
+    if (h.get("type") === "recovery") setTimeout(() => TeamUi.newPassword(), 0);
+  },
+
+  // ---------- talking to Supabase ----------
+  async req(path, opt = {}) {
+    const headers = Object.assign({ apikey: this.key }, opt.headers || {});
+    if (opt.auth !== false && this.session) {
+      await this.freshToken();
+      if (this.session) headers.Authorization = "Bearer " + this.session.access_token;
+    }
+    if (opt.body !== undefined) headers["Content-Type"] = "application/json";
+    let r;
+    try { r = await fetch(this.url + path, { method: opt.method || "GET", headers, body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined, cache: "no-store" }); }
+    catch (e) { this.online = false; throw new TeamError("Can't reach the team log. Check the internet connection.", 0); }
+    this.online = true;
+    const text = await r.text(); let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (r.status === 401 && this.session && opt.auth !== false && !opt.retried && path.indexOf("/auth/v1/token") < 0) {
+      if (await this.refresh()) return this.req(path, Object.assign({}, opt, { retried: true }));
+    }
+    if (!r.ok) {
+      const d = data && typeof data === "object" ? data : {};
+      let m = d.msg || d.error_description || d.message || (typeof d.error === "string" ? d.error : "") || ("The team log answered " + r.status + ".");
+      if (/invalid login credentials/i.test(m)) m = "The email or password isn't right.";
+      if (/user already registered/i.test(m)) m = "There's already an account with that email. Sign in instead.";
+      if (/password should be at least/i.test(m)) m = "Use a password of at least 6 characters.";
+      if (d.code === "42501" || /row-level security/i.test(m)) m = "Only team members can change the team log.";
+      throw new TeamError(m, r.status);
+    }
+    return data;
+  },
+  setSession(t) {
+    this.session = { access_token: t.access_token, refresh_token: t.refresh_token, expires_at: t.expires_at || Math.floor(Date.now() / 1000) + (t.expires_in || 3600),
+      user: t.user ? { id: t.user.id, email: t.user.email } : (this.session && this.session.user) || null };
+    this.saveSession();
+  },
+  saveSession() {
+    try {
+      if (this.session) localStorage.setItem("cbrt-team-session", JSON.stringify(this.session)); else localStorage.removeItem("cbrt-team-session");
+      if (this.member && this.session) localStorage.setItem("cbrt-team-member", JSON.stringify(Object.assign({ id: this.session.user.id }, this.member))); else localStorage.removeItem("cbrt-team-member");
+    } catch { }
+  },
+  async freshToken() {
+    if (this.session && this.session.expires_at - Date.now() / 1000 < 60) await this.refresh();
+  },
+  async refresh() {
+    if (!this.session || !this.session.refresh_token) return false;
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = (async () => {
+      try {
+        const t = await this.req("/auth/v1/token?grant_type=refresh_token", { method: "POST", auth: false, body: { refresh_token: this.session.refresh_token } });
+        this.setSession(t); return true;
+      } catch (e) {
+        if (e.status >= 400 && e.status < 500) { this.session = null; this.member = null; this.saveSession(); this.updateUi(); }   // signed out elsewhere, or the account was removed
+        return false;
+      } finally { this.refreshing = null; }
+    })();
+    return this.refreshing;
+  },
+
+  // ---------- accounts ----------
+  async signIn(email, password) {
+    const t = await this.req("/auth/v1/token?grant_type=password", { method: "POST", auth: false, body: { email: email.trim(), password } });
+    this.setSession(t); this.member = null;
+    await this.checkMember();
+    this.updateUi(); this.sync();
+  },
+  async signUp(email, password) {
+    const t = await this.req("/auth/v1/signup", { method: "POST", auth: false, body: { email: email.trim(), password } });
+    if (!t.access_token) throw new TeamError("The account was made, but Supabase wants the email confirmed first. Turn off \"Confirm email\" in Supabase (see supabase/README.md), then sign in.");
+    this.setSession(t); this.member = false;
+    this.updateUi();
+  },
+  async signOut() {
+    try { if (this.session) await this.req("/auth/v1/logout", { method: "POST" }); } catch { }
+    this.session = null; this.member = null; this.saveSession(); this.updateUi();
+  },
+  async resetPassword(email) {
+    const back = location.protocol.startsWith("http") ? location.origin + location.pathname : "https://hypenige.github.io/cbrt-flight-analyzer-web/";
+    await this.req("/auth/v1/recover?redirect_to=" + encodeURIComponent(back), { method: "POST", auth: false, body: { email: email.trim() } });
+  },
+  async setPassword(password) { await this.req("/auth/v1/user", { method: "PUT", body: { password } }); },
+  async checkMember() {
+    if (!this.session) { this.member = null; return null; }
+    const rows = await this.req("/rest/v1/team_members?select=name,email&user_id=eq." + encodeURIComponent(this.session.user.id));
+    this.member = rows && rows.length ? { name: rows[0].name, email: rows[0].email } : false;
+    this.saveSession();
+    return this.member;
+  },
+  async join(code, name) {
+    await this.req("/rest/v1/rpc/join_team", { method: "POST", body: { code, display_name: name } });
+    await this.checkMember();
+    if (this.member) await this.saveState();
+    this.updateUi(); this.sync();
+  },
+  // A new one-time invite code. Only its hash goes to the database, so it's shown once, here.
+  async makeInvite() {
+    const a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789", b = crypto.getRandomValues(new Uint8Array(12));
+    const code = Array.from(b, x => a[x & 31]).join("");
+    await this.req("/rest/v1/invites", { method: "POST", headers: { Prefer: "return=minimal" },
+      body: { code_hash: await sha256Hex(code), created_by: this.session.user.id } });
+    return code.slice(0, 4) + "-" + code.slice(4, 8) + "-" + code.slice(8);
+  },
+  async members() { return this.req("/rest/v1/team_members?select=user_id,name,email,added_at&order=added_at.asc"); },
+  async removeMember(id) { await this.req("/rest/v1/team_members?user_id=eq." + encodeURIComponent(id), { method: "DELETE", headers: { Prefer: "return=minimal" } }); },
+
+  // ---------- what's in the team log ----------
+  data(e) {
+    return { date: e.date, name: e.name, design: e.design, motor: e.motor, eggs: e.eggs, sw1: e.sw1, sw2: e.sw2, qualifying: !!e.qualifying,
+      isSim: !!e.isSim, fileName: e.fileName, notes: e.notes, mass: e.mass, chute: e.chute };
+  },
+  json(e) { return JSON.stringify(this.data(e)); },
+  // a team-log row's fields, cleaned up the same way the log's CSV reader does
+  norm(d, fileName) {
+    const num = v => v == null || v === "" || isNaN(+v) ? null : +v;
+    return this.data({ date: parseIso(d.date || "") ? d.date : todayIso(), name: d.name || "", design: d.design || "", motor: d.motor || "", eggs: d.eggs || "Not checked",
+      sw1: num(d.sw1), sw2: num(d.sw2), qualifying: !!d.qualifying, isSim: !!d.isSim, fileName, notes: d.notes || "", mass: num(d.mass), chute: num(d.chute) });
+  },
+  inTeam(e) { const s = this.state.synced[e.id]; return !!(s && !s.deleted); },
+  queued(e) { return this.state.queued.includes(e.id); },
+  // flights that are in this browser only (not in the team log and not waiting to go up)
+  localOnly() { return Log.entries.filter(e => !this.inTeam(e) && !this.queued(e)); },
+  // changes made here that haven't reached the team log yet
+  pending() {
+    const out = [];
+    for (const e of Log.entries) if ((this.inTeam(e) || this.queued(e)) && (!this.inTeam(e) || this.state.synced[e.id].json !== this.json(e))) out.push(e);
+    return out;
+  },
+  pendingDeletes() { const ids = new Set(Log.entries.map(e => e.id)); return Object.keys(this.state.synced).filter(id => !this.state.synced[id].deleted && !ids.has(id)); },
+
+  // A flight just added to the log on this computer: a signed-in member's flights go to the team log.
+  claimNew(e) { if (this.canWrite && !this.queued(e)) { this.state.queued.push(e.id); this.saveState(); } },
+  // Why this flight can't be changed here, or "" if it can.
+  blockEdit(e) {
+    if (!e || this.disabled || !this.inTeam(e) || this.canWrite) return "";
+    return this.signedIn ? "\"" + e.name + "\" is in the team log. Only team members can change it. Join the team with an invite code in Team log."
+      : "\"" + e.name + "\" is in the team log. Sign in as a team member (Team log, top right) to change it.";
+  },
+  hint(e) {
+    if (this.disabled || !e) return "";
+    if (this.inTeam(e)) return this.state.synced[e.id].json !== this.json(e) ? " Waiting to upload the change to the team log." : this.canWrite ? " In the team log." : " In the team log: sign in to change it.";
+    if (this.queued(e)) return " Waiting to upload to the team log.";
+    return " Only on this computer" + (this.canWrite ? ": use Team log to upload it." : ".");
+  },
+  // Upload every flight that's only on this computer (asked for in the Team log window).
+  async uploadLocal() {
+    for (const e of this.localOnly()) this.state.queued.push(e.id);
+    await this.saveState();
+    await this.sync();
+    if (this.lastError) throw new TeamError(this.lastError);
+  },
+
+  async saveState() { try { await IDB.put("kv", "team", this.state); } catch { } },
+
+  // ---------- sync: push this computer's changes, then pull everyone else's ----------
+  changed() { if (this.applying || this.disabled) return; clearTimeout(this.timer); this.timer = setTimeout(() => this.sync(), 400); },
+  async sync() {
+    if (this.disabled) return;
+    if (this.busy) { this.again = true; return this.busy; }
+    this.busy = (async () => {
+      try {
+        if (this.session && this.member === null) { try { await this.checkMember(); } catch (e) { if (e.status !== 0) throw e; } }
+        if (this.canWrite) await this.push();
+        await this.pull();
+        this.lastError = ""; this.lastSync = Date.now();
+      } catch (e) { this.lastError = e.message; }
+      finally { this.busy = null; this.updateUi(); }
+      if (this.again) { this.again = false; await this.sync(); }
+    })();
+    return this.busy;
+  },
+
+  async push() {
+    for (const e of this.pending()) {
+      const text = await Log.readFlightText(e.fileName);
+      let sha = null;
+      if (text != null) {
+        sha = await sha256Hex(text);
+        if (!this.state.files[sha]) {
+          await this.req("/rest/v1/flight_files", { method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: { sha256: sha, name: e.fileName, content: text } });
+          this.state.files[sha] = 1;
+        }
+      }
+      const json = this.json(e);
+      await this.req("/rest/v1/flights?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: { id: e.id, data: this.data(e), file_sha256: sha, deleted: false } });
+      this.state.synced[e.id] = { json, sha };
+      this.state.queued = this.state.queued.filter(x => x !== e.id);
+      await this.saveState();
+    }
+    for (const id of this.pendingDeletes()) {
+      await this.req("/rest/v1/flights?id=eq." + encodeURIComponent(id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: { deleted: true } });
+      this.state.synced[id].deleted = true;
+      await this.saveState();
+    }
+  },
+
+  async pull() {
+    // a little overlap, so a change saved at the same moment as the last pull isn't missed
+    const since = this.state.cursor ? new Date(Date.parse(this.state.cursor) - 120000).toISOString() : "";
+    let rows = [], page;
+    do {
+      page = await this.req("/rest/v1/flights?select=id,data,file_sha256,deleted,updated_at,updated_by&order=updated_at.asc,id.asc&limit=500&offset=" + rows.length +
+        (since ? "&updated_at=gt." + encodeURIComponent(since) : ""));
+      rows = rows.concat(page);
+    } while (page.length === 500);
+    let changed = false, cursor = this.state.cursor;
+    this.applying = true;
+    try {
+      for (const r of rows) {
+        if (!cursor || r.updated_at > cursor) cursor = r.updated_at;
+        if (await this.apply(r)) changed = true;
+      }
+    } finally { this.applying = false; }
+    this.state.cursor = cursor;
+    await this.saveState();
+    if (changed) {
+      try { await Log.save(); } catch { }
+      App.teamChanged();
+    }
+  },
+
+  // Brings one team-log row into this browser's log. Returns true if the log changed.
+  async apply(r) {
+    const s = this.state.synced[r.id], local = Log.entries.find(e => e.id === r.id);
+    const localEdit = local && ((s && !s.deleted && s.json !== this.json(local)) || this.queued(local));
+    if (r.deleted) {
+      this.state.synced[r.id] = { json: s ? s.json : null, sha: r.file_sha256, deleted: true };
+      if (local && !localEdit) { Log.entries = Log.entries.filter(e => e !== local); return true; }
+      return false;
+    }
+    if (localEdit) return false;                                   // this computer's change goes up next and wins
+    const d = r.data || {};
+    if (local && s && !s.deleted && s.sha === r.file_sha256 && JSON.stringify(this.norm(d, local.fileName)) === s.json) return false;   // nothing new
+    // the flight file: use the copy here if it's the same file, otherwise fetch it
+    let fileName = d.fileName || "flight.pf2";
+    if (local && s && s.sha === r.file_sha256) fileName = local.fileName;     // same file as before (it may have been renamed here)
+    else if (r.file_sha256) {
+      const have = await IDB.get("files", fileName);
+      if (have == null || await sha256Hex(have) !== r.file_sha256) {
+        const f = await this.req("/rest/v1/flight_files?select=content&sha256=eq." + r.file_sha256);
+        const text = f && f.length ? f[0].content : null;
+        if (text != null) {
+          if (have != null) {                                       // a different flight already has this name here: keep both
+            const taken = new Set(await IDB.keys("files")), base = fileName.replace(/\.[^.]*$/, ""), ext = (fileName.match(/\.[^.]*$/) || [".pf2"])[0];
+            let k = 2, n; do n = base + " (" + (k++) + ")" + ext; while (taken.has(n));
+            fileName = n;
+          }
+          await IDB.put("files", fileName, text);
+          if (Log.folderState === "connected") { try { await Log.writeText(await Log.dir("Flights", true), fileName, text); } catch { } }
+        }
+      }
+    }
+    // the same flight added on this computer too (not in the team log yet): keep the team's copy
+    if (!local && r.file_sha256) {
+      for (const e of this.localOnly()) {
+        const t = await IDB.get("files", e.fileName);
+        if (t != null && await sha256Hex(t) === r.file_sha256) { Log.entries = Log.entries.filter(x => x !== e); if (App.currentEntry === e) App.currentEntry = null; }
+      }
+    }
+    const e = local || { id: r.id, flight: null, loadError: null };
+    Object.assign(e, this.norm(d, fileName));
+    await Log.loadFlight(e);
+    if (!local) Log.entries.push(e);
+    this.state.synced[r.id] = { json: this.json(e), sha: r.file_sha256 };
+    return true;
+  },
+
+  // ---------- header button ----------
+  label() {
+    if (this.disabled) return "";
+    const n = this.pending().length + this.pendingDeletes().length;
+    if (this.canWrite) return (this.member.name || this.session.user.email) + (n ? " · " + n + " to upload" : "");
+    if (this.signedIn) return "Not on the team yet";
+    return "Sign in";
+  },
+  updateUi() {
+    const b = document.getElementById("teamBtn"); if (!b) return;
+    if (App.currentEntry) App.updateSaveHint();
+    if (this.disabled) { b.style.display = "none"; return; }
+    b.querySelector(".who").textContent = this.label();
+    const dot = b.querySelector(".dot");
+    dot.className = "dot " + (this.online === false ? "off" : this.lastError ? "err" : this.canWrite ? "on" : "view");
+    b.title = this.online === false ? "Can't reach the team log right now. Changes are kept on this computer and uploaded when it's back." :
+      this.lastError ? "Team log: " + this.lastError : this.canWrite ? "Signed in to the team log. Your saves go to the whole team." :
+      "Anyone can see the team log. Team members sign in to add flights.";
+  },
+};
+
+async function sha256Hex(text) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, "0")).join("");
+}
+
+// The Team log window: sign in, make an account, join with an invite code, upload, invite and remove members.
+const TeamUi = {
+  open() {
+    const m = modal('<div class="head"><div class="t">Team log</div><div class="s">Anyone can see the flights. Team members sign in to change them.</div></div>' +
+      '<div class="body teamBody" id="tBody"></div><div class="foot" id="tFoot"></div>', "", 480);
+    this.m = m;
+    this.render();
+  },
+  close() { if (this.m) { this.m.close(); this.m = null; } },
+
+  status() {
+    const T = Team, n = Log.entries.filter(e => T.inTeam(e)).length;
+    let s = n + (n === 1 ? " flight" : " flights") + " in the team log.";
+    if (T.online === false) s += " Offline right now: changes are kept here and uploaded when the internet is back.";
+    else if (T.lastError) s += " Last sync failed: " + T.lastError;
+    else if (T.lastSync) s += " Up to date as of " + new Date(T.lastSync).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + ".";
+    return s;
+  },
+
+  render(view) {
+    const m = this.m; if (!m) return;
+    const T = Team, body = m.q("#tBody"), foot = m.q("#tFoot");
+    view = view || (T.canWrite ? "member" : T.signedIn ? "join" : "signin");
+    this.view = view;
+    const err = '<div class="terr small" id="tErr" role="alert"></div>';
+    if (view === "signin" || view === "signup") {
+      const up = view === "signup";
+      body.innerHTML = '<p class="tstat small">' + esc(this.status()) + "</p>" +
+        '<label class="small" for="tEmail">Email</label><input type="email" id="tEmail" autocomplete="username">' +
+        '<label class="small" for="tPass">Password' + (up ? " (at least 6 characters)" : "") + '</label><input type="password" id="tPass" autocomplete="' + (up ? "new-password" : "current-password") + '">' +
+        (up ? '<p class="small">After making the account, type the invite code a team member gives you.</p>' : "") + err;
+      foot.innerHTML = (up ? '<button class="btn quiet" id="tSwap">I have an account</button>' : '<button class="btn quiet" id="tSwap">Make an account</button><button class="btn quiet" id="tForgot">Forgot password</button>') +
+        '<div class="spacer"></div><button class="btn secondary" id="tClose">Close</button><button class="btn primary" id="tGo">' + (up ? "Make account" : "Sign in") + "</button>";
+      m.q("#tSwap").onclick = () => this.render(up ? "signin" : "signup");
+      if (!up) m.q("#tForgot").onclick = () => this.forgot();
+      const go = () => this.run(async () => {
+        const email = m.q("#tEmail").value.trim(), pw = m.q("#tPass").value;
+        if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error("Enter your email, like name@example.com.");
+        if (!pw) throw new Error("Enter your password.");
+        if (up) { await T.signUp(email, pw); this.render("join"); }
+        else { await T.signIn(email, pw); this.render(); }
+      });
+      m.q("#tGo").onclick = go;
+      body.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.tagName === "INPUT") go(); });
+      m.q("#tEmail").focus();
+    } else if (view === "join") {
+      body.innerHTML = '<p class="small">Signed in as <b>' + esc(T.session.user.email) + "</b>, but this account isn't on the team yet. Ask a team member for an invite code (they make one in this window).</p>" +
+        '<label class="small" for="tName">Your name (shown to the team)</label><input type="text" id="tName" maxlength="60" autocomplete="name">' +
+        '<label class="small" for="tCode">Invite code</label><input type="text" id="tCode" placeholder="XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">' + err;
+      foot.innerHTML = '<button class="btn quiet" id="tOut">Sign out</button><div class="spacer"></div><button class="btn secondary" id="tClose">Close</button><button class="btn primary" id="tGo">Join the team</button>';
+      m.q("#tOut").onclick = () => this.run(async () => { await T.signOut(); this.render(); });
+      const go = () => this.run(async () => {
+        const name = m.q("#tName").value.trim(), code = m.q("#tCode").value.trim();
+        if (!name) throw new Error("Enter your name, so the team knows who added a flight.");
+        if (code.replace(/[^A-Za-z0-9]/g, "").length < 6) throw new Error("Enter the invite code, like ABCD-EFGH-JKLM.");
+        await T.join(code, name);
+        this.render("member");
+      });
+      m.q("#tGo").onclick = go;
+      body.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.tagName === "INPUT") go(); });
+      m.q("#tName").focus();
+    } else {
+      const local = T.localOnly().length, pend = T.pending().length + T.pendingDeletes().length;
+      body.innerHTML = '<p class="small">Signed in as <b>' + esc(T.member.name || T.session.user.email) + "</b>" + (T.member.name ? " (" + esc(T.session.user.email) + ")" : "") +
+        ". Flights you save or download go to the team log.</p>" +
+        '<p class="tstat small">' + esc(this.status()) + (pend ? " " + pend + (pend === 1 ? " change is" : " changes are") + " waiting to upload." : "") + "</p>" +
+        (local ? '<div class="tbox"><div><b>' + local + (local === 1 ? " flight is" : " flights are") + " only on this computer.</b><div class=\"small\">Upload them so the whole team has them. Nothing needs typing again.</div></div>" +
+          '<button class="btn primary" id="tUp">Upload ' + local + (local === 1 ? " flight" : " flights") + "</button></div>" : "") +
+        '<h3>Team members</h3><div id="tMembers" class="small">Loading…</div>' +
+        '<div class="tinvite"><button class="btn secondary" id="tInvite">Make an invite code</button><span class="small" id="tCodeOut"></span></div>' + err;
+      foot.innerHTML = '<button class="btn quiet" id="tOut">Sign out</button><div class="spacer"></div><button class="btn secondary" id="tSync">Sync now</button><button class="btn primary" id="tClose">Done</button>';
+      m.q("#tOut").onclick = () => this.run(async () => { await T.signOut(); this.render(); });
+      m.q("#tSync").onclick = () => this.run(async () => { await T.sync(); if (T.lastError) throw new Error(T.lastError); this.render("member"); });
+      if (local) m.q("#tUp").onclick = () => this.run(async () => { await T.uploadLocal(); App.refreshList(); App.showFlight(); this.render("member"); });
+      m.q("#tInvite").onclick = () => this.run(async () => {
+        const c = await T.makeInvite();
+        m.q("#tCodeOut").innerHTML = 'Code <b class="code">' + esc(c) + "</b>: works once, for 14 days. Send it to the teammate.";
+      });
+      this.loadMembers();
+    }
+    m.q("#tClose").onclick = () => this.close();
+  },
+
+  async loadMembers() {
+    const m = this.m, box = m && m.q("#tMembers"); if (!box) return;
+    try {
+      const rows = await Team.members();
+      if (this.m !== m || !box.isConnected) return;
+      box.innerHTML = rows.map(r => '<div class="tmem"><span>' + esc(r.name || "(no name)") + '</span><span class="small">' + esc(r.email) + "</span>" +
+        (r.user_id === Team.session.user.id ? '<span class="small">you</span>' : '<button class="btn danger" data-id="' + esc(r.user_id) + '" data-n="' + esc(r.name || r.email) + '">Remove</button>') + "</div>").join("");
+      box.querySelectorAll("[data-id]").forEach(b => b.onclick = async () => {
+        if (!await ask("Team log", "Remove " + b.dataset.n + " from the team?\nThey can still see the log, but can't change it. Their flights stay.", "Remove", "Cancel", true)) return;
+        this.run(async () => { await Team.removeMember(b.dataset.id); await this.loadMembers(); });
+      });
+    } catch (e) { box.textContent = "Couldn't load the team: " + e.message; }
+  },
+
+  async run(fn) {
+    const m = this.m, errBox = m.q("#tErr"), btns = [...m.dlg.querySelectorAll(".foot .btn, .body .btn")];
+    if (errBox) errBox.textContent = "";
+    btns.forEach(b => b.disabled = true);
+    try { await fn(); }
+    catch (e) { if (this.m === m && m.q("#tErr")) m.q("#tErr").textContent = e.message; }
+    finally { btns.forEach(b => { if (b.isConnected) b.disabled = false; }); Team.updateUi(); }
+  },
+
+  async forgot() {
+    const email = this.m.q("#tEmail").value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email)) { this.m.q("#tErr").textContent = "Type your email above first, then click Forgot password."; return; }
+    this.run(async () => {
+      try { await Team.resetPassword(email); }
+      catch (e) {
+        if (/not authorized|not allowed/i.test(e.message)) throw new Error("The free email service only reaches the team log's owner. Ask them to delete your account in Supabase (Authentication, Users); then make a new account and ask for a new invite code.");
+        throw e;
+      }
+      this.m.q("#tErr").textContent = "If that email has an account, a reset link is on its way. Open it on this computer.";
+    });
+  },
+
+  newPassword() {
+    const m = modal('<div class="head" style="height:auto;padding-bottom:16px"><div class="t">Choose a new password</div></div>' +
+      '<div class="body teamBody"><label class="small" for="npw">New password (at least 6 characters)</label><input type="password" id="npw" autocomplete="new-password">' +
+      '<div class="terr small" id="npErr" role="alert"></div></div>' +
+      '<div class="foot"><div class="spacer"></div><button class="btn secondary" id="npC">Cancel</button><button class="btn primary" id="npS">Save password</button></div>', "", 416);
+    m.q("#npC").onclick = m.close;
+    m.q("#npS").onclick = async () => {
+      try { await Team.setPassword(m.q("#npw").value); m.close(); Team.checkMember().then(() => { Team.updateUi(); Team.sync(); }).catch(() => { }); App.status("Password changed. You're signed in to the team log."); }
+      catch (e) { m.q("#npErr").textContent = e.message; }
+    };
+    m.q("#npw").focus();
+  },
+};
+
+
+// =====================================================================================
 // Start
 // =====================================================================================
 (async () => {
@@ -2674,6 +3201,7 @@ const Analysis = (() => {
   await splash;
   Chart.draw();
   window.__ready = true;
+  Team.start().catch(e => App.status("Couldn't open the team log: " + e.message));
 })();
 
 </script>
