@@ -3076,6 +3076,16 @@ const Team = {
       isSim: !!e.isSim, fileName: e.fileName, notes: e.notes, mass: e.mass, chute: e.chute };
   },
   json(e) { return JSON.stringify(this.data(e)); },
+  // what the app measured from the flight file, so a spreadsheet reading the team log gets it too
+  results(e) {
+    const f = e.flight; if (!f) return null;
+    const n = (v, d) => v == null || isNaN(v) ? null : Math.round(v * Math.pow(10, d)) / Math.pow(10, d);
+    return { apogee_ft: n(f.apogee, 0), data_apogee_ft: n(f.dataApogee, 0), time_to_apogee_s: n(f.timeToApogee, 2),
+      altimeter_flight_time_s: n(f.estDuration, 2), max_velocity_fts: n(f.maxVel, 0), max_accel_g: n(maxAccelG(f), 1),
+      descent_fts: n(f.descentRate, 1), landing_fts: n(f.landingSpeed, 1), sim: !!f.isSim,
+      pnut_serial: f.serial || null, pnut_flight: f.flightNumber >= 0 ? f.flightNumber : null };
+  },
+  resJson(e) { return JSON.stringify(this.results(e)); },
   // a team-log row's fields, cleaned up the same way the log's CSV reader does
   norm(d, fileName) {
     const num = v => v == null || v === "" || isNaN(+v) ? null : +v;
@@ -3089,7 +3099,11 @@ const Team = {
   // changes made here that haven't reached the team log yet
   pending() {
     const out = [];
-    for (const e of Log.entries) if ((this.inTeam(e) || this.queued(e)) && (!this.inTeam(e) || this.state.synced[e.id].json !== this.json(e))) out.push(e);
+    for (const e of Log.entries) {
+      if (!this.inTeam(e)) { if (this.queued(e)) out.push(e); continue; }
+      const s = this.state.synced[e.id];
+      if (s.json !== this.json(e) || (e.flight && s.res !== this.resJson(e))) out.push(e);   // a change, or results not uploaded yet
+    }
     return out;
   },
   pendingDeletes() { const ids = new Set(Log.entries.map(e => e.id)); return Object.keys(this.state.synced).filter(id => !this.state.synced[id].deleted && !ids.has(id)); },
@@ -3149,8 +3163,8 @@ const Team = {
       }
       const json = this.json(e);
       await this.req("/rest/v1/flights?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: { id: e.id, data: this.data(e), file_sha256: sha, deleted: false } });
-      this.state.synced[e.id] = { json, sha };
+        body: { id: e.id, data: this.data(e), results: this.results(e), file_sha256: sha, deleted: false } });
+      this.state.synced[e.id] = { json, sha, res: this.resJson(e) };
       this.state.queued = this.state.queued.filter(x => x !== e.id);
       await this.saveState();
     }
@@ -3166,7 +3180,7 @@ const Team = {
     const since = this.state.cursor ? new Date(Date.parse(this.state.cursor) - 120000).toISOString() : "";
     let rows = [], page;
     do {
-      page = await this.req("/rest/v1/flights?select=id,data,file_sha256,deleted,updated_at,updated_by&order=updated_at.asc,id.asc&limit=500&offset=" + rows.length +
+      page = await this.req("/rest/v1/flights?select=id,data,results,file_sha256,deleted,updated_at,updated_by&order=updated_at.asc,id.asc&limit=500&offset=" + rows.length +
         (since ? "&updated_at=gt." + encodeURIComponent(since) : ""));
       rows = rows.concat(page);
     } while (page.length === 500);
@@ -3228,7 +3242,7 @@ const Team = {
     Object.assign(e, this.norm(d, fileName));
     await Log.loadFlight(e);
     if (!local) Log.entries.push(e);
-    this.state.synced[r.id] = { json: this.json(e), sha: r.file_sha256 };
+    this.state.synced[r.id] = { json: this.json(e), sha: r.file_sha256, res: r.results ? this.resJson(e) : null };
     return true;
   },
 
